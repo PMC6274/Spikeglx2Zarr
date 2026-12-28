@@ -3,6 +3,7 @@
   ecephys_compressed/experiment1_AmplifierData.zarr  imec0 AP: WavPack, correct_lsb (AIND defaults)
   ecephys_compressed/experiment1_NI-DAQ.zarr         NIDQ: Blosc
   ecephys_sync/<stream>_pps_rising.npy               PPS rising edges (sample indices)
+  ecephys_sync/<stream>_harp_clock.npy               Harp clock messages (sample index, Harp second), if any
   ecephys_sync/clockmap_*.json                       paired PPS of two clocks
   ecephys_sync/event_times/                          PPS files for the timestamp alignment (pulses.py)
   ecephys_sync/convert_summary.json
@@ -78,10 +79,15 @@ def convert(args) -> dict:
 
     # 1) PPS edges, from the raw files
     recs = {s: load(s) for s in known if not s.endswith(".lf")}
-    edges = {}
+    edges, clocks = {}, {}
     for s, rec in recs.items():
-        edges[s] = e = pps_edges(_find_bin(src, s), rec.get_num_samples())
+        e, messages = pps_edges(_find_bin(src, s), rec.get_num_samples())
+        edges[s] = e
         np.save(sdir / f"{s}_pps_rising.npy", e)
+        (sdir / f"{s}_harp_clock.npy").unlink(missing_ok=True)  # not left over from an earlier run
+        if messages.size:
+            np.save(sdir / f"{s}_harp_clock.npy", messages)
+            clocks[s] = messages[:, 0] / rec.sampling_frequency, messages[:, 1]
         d = np.diff(e) / rec.sampling_frequency if e.size > 1 else np.array([np.nan])
         log.info("%s: %d PPS edges, interval median %.6f s (min %.6f, max %.6f)", s, e.size,
                  np.median(d), d.min(), d.max())
@@ -110,8 +116,8 @@ def convert(args) -> dict:
         for s, m in stream_maps(seconds).items():
             maps[f"nidq->{s}"] = m.summary()
             write_json(sdir / f"clockmap_nidq_to_{s}.json", m.to_dict())
-        if reference is not None:
-            summary = write_pulses(out, seconds, reference, nidq)
+        summary = write_pulses(out, seconds, reference, nidq, clocks)
+        if summary is not None:
             maps[summary["map"]] = summary
 
     # 4) Neural data
@@ -127,6 +133,7 @@ def convert(args) -> dict:
         shutil.copy2(meta, dst)
     summary = {"input": str(src), "output": str(out), "streams": streams, "duration_limit_s": args.duration,
                "pps_edges": {s: int(e.size) for s, e in edges.items()},
+               "harp_clock_messages": {s: int(c[1].size) for s, c in clocks.items()},
                "clock_maps": maps}
     write_json(sdir / "convert_summary.json", summary)
     log.info("Done: %s", out)

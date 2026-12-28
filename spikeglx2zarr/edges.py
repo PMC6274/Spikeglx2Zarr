@@ -8,23 +8,30 @@ from pathlib import Path
 
 import numpy as np
 
+from . import harpclock
 from .files import IMEC_SYNC_BIT, read_meta
 
 log = logging.getLogger(__name__)
 
 STEP_S = 0.01  # the PPS is looked at this often: pulses must be at least this long
 THREADS = 16
+LONG_HIGH_S = 0.7  # high for longer than this is not a PPS, but may be the Harp clock
+LOOK_S = 60.0      # look this long for the first Harp clock message
 
 
-def pps_edges(bin_path: str | Path, n_samples: int | None = None) -> np.ndarray:
-    """Sample indices of the PPS rising edges in a SpikeGLX .bin file (imec AP or NIDQ).
+def pps_edges(bin_path: str | Path, n_samples: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """The PPS in a SpikeGLX .bin file (imec AP or NIDQ): sample indices of the rising edges, and the
+    Harp clock messages on the same line, if any, as rows of (sample index, Harp second).
 
     The PPS is where SpikeGLX was configured to have it: the imec SY channel, or the NIDQ digital
     line or analog channel syncNiChan. Only one sample every STEP_S is read, then each edge is found
     to the sample by bisection, so a few percent of the file is read instead of all of it. A pulse
     cut short by the end of the recording counts; a line already high at the first sample does not.
     Empty if the channel was not saved.
+
+    Where the line stays high for longer than a PPS, every sample is read to look for the Harp clock.
     """
+    no_clock = np.empty((0, 2), np.int64)
     meta = read_meta(bin_path)
     if meta["typeThis"] == "imec":
         saved = meta["snsApLfSy"].split(",")[2] != "0"
@@ -41,7 +48,7 @@ def pps_edges(bin_path: str | Path, n_samples: int | None = None) -> np.ndarray:
         saved = channel < int(meta["nSavedChans"])
     if not saved:
         log.warning("%s: the channel with the PPS was not saved", Path(bin_path).name)
-        return np.empty(0, np.int64)
+        return np.empty(0, np.int64), no_clock
 
     raw = np.memmap(bin_path, dtype="<i2", mode="r").reshape(-1, int(meta["nSavedChans"]))
     if hasattr(raw._mmap, "madvise"):
@@ -64,7 +71,38 @@ def pps_edges(bin_path: str | Path, n_samples: int | None = None) -> np.ndarray:
             middle = (low + up) // 2
             is_high = high(middle)
             low, up = np.where(is_high, low, middle), np.where(is_high, middle, up)
-    return up.astype(np.int64)
+
+        clock = [no_clock]
+        for start, stop in _long_high(grid, state, fs):
+            line = high(np.arange(start, min(stop, start + int(LOOK_S * fs))))
+            if not harpclock.decode(line, fs)[0].size:
+                continue
+            if start + line.size < stop:
+                line = high(np.arange(start, stop))
+            messages, seconds = harpclock.decode(line, fs)
+            clock.append(np.c_[messages + start, seconds])
+            inside = np.flatnonzero((up >= start) & (up < stop))
+            up = np.delete(up, [i for i in inside if not harpclock.is_pps(up[i] - start, line, fs, messages)])
+    clock = np.concatenate(clock)
+    if clock.size:
+        log.info("%s: %d Harp clock messages, from second %d to %d", Path(bin_path).name, len(clock),
+                 clock[0, 1], clock[-1, 1])
+    return up.astype(np.int64), clock
+
+
+def _long_high(grid: np.ndarray, state: np.ndarray, fs: float) -> list[tuple[int, int]]:
+    """Sample ranges around the times when the line stays high for longer than a PPS."""
+    change = np.flatnonzero(np.diff(np.concatenate(([0], state.astype(np.int8), [0]))))
+    first, last = grid[change[::2]], grid[change[1::2] - 1]
+    keep = last - first > LONG_HIGH_S * fs
+    out, margin = [], int(1.2 * fs)  # neighboring messages end up in one range
+    for a, b in zip(first[keep], last[keep]):
+        a, b = max(0, int(a) - margin), min(int(grid[-1]) + 1, int(b) + margin)
+        if out and a <= out[-1][1]:
+            out[-1] = out[-1][0], b
+        else:
+            out.append((a, b))
+    return out
 
 
 def nidq_line_edges(rec, line: int, chunk_s: float = 600.0) -> np.ndarray:

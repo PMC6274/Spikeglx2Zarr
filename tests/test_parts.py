@@ -84,20 +84,20 @@ def test_pps_to_the_sample(tmp_path):
     noise = rng.integers(0, 64, n)  # other bits of the SY word
     file = write_bin(tmp_path / "x.ap.bin", np.c_[noise, noise, noise | (pps << 6)],
                      typeThis="imec", imSampRate=fs, snsApLfSy="2,0,1")
-    assert np.array_equal(pps_edges(file), want)
-    assert np.array_equal(pps_edges(file, n - 100), want[:-1])
+    assert np.array_equal(pps_edges(file)[0], want)
+    assert np.array_equal(pps_edges(file, n - 100)[0], want[:-1])
 
     ni = dict(typeThis="nidq", niSampRate=fs, snsMnMaXaDw="0,0,1,2", niMaxInt=32768, niAiRangeMax=5, syncNiThresh=1.1)
     x = np.c_[pps * 16000 + 300, noise, pps << 2]  # analog, digital lines 0-15, digital lines 16-31
     file = write_bin(tmp_path / "x.nidq.bin", x, syncNiChanType=0, syncNiChan=18, **ni)
-    assert np.array_equal(pps_edges(file), want)
+    assert np.array_equal(pps_edges(file)[0], want)
     write_bin(file, x, syncNiChanType=1, syncNiChan=0, **ni)
-    assert np.array_equal(pps_edges(file), want)
+    assert np.array_equal(pps_edges(file)[0], want)
 
 
 def test_sync_channel_not_saved(tmp_path):
     file = write_bin(tmp_path / "x.ap.bin", np.zeros((100, 2)), typeThis="imec", imSampRate=30000, snsApLfSy="2,0,0")
-    assert pps_edges(file).size == 0
+    assert pps_edges(file)[0].size == 0
 
 
 def test_names_for_the_aind_loader(tmp_path):

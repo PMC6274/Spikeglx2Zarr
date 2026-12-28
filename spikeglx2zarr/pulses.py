@@ -6,13 +6,15 @@ ecephys_sync/event_times/
   ephys_check.txt         optional: other events as the NIDQ recorded them ...
   reference_check.txt     ... and as the reference logged them, not converted. They only confirm
                           which pulse is which.
+With Harp clock messages before or after the PPS (harpclock.py), the Harp second of every pulse is
+known: no check events are needed, and without --harp those seconds are the reference.
 One time per row, in seconds. All pulse files start at the same pulse, the first one that every
 system recorded, so the first pulses can be paired with each other.
 """
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +22,8 @@ import numpy as np
 from .clocksync import ClockMap, fit_clock_map
 from .edges import nidq_line_edges
 from .files import write_json, zarr_path
+from .harp import HarpDevice, without_clock
+from .harpclock import number_pulses
 
 log = logging.getLogger(__name__)
 
@@ -34,10 +38,11 @@ class Reference:
     pulses: np.ndarray
     check: np.ndarray | None = None
     check_line: int | None = None  # NIDQ digital line of the check events
+    harp_time: bool = False        # the pulses are in Harp time
 
 
 def add_arguments(parser) -> None:
-    g = parser.add_argument_group("reference clock (optional; writes ecephys_sync/event_times)")
+    g = parser.add_argument_group("reference clock (optional; writes ecephys_sync/event_times; not needed if the Harp clock was recorded)")
     src = g.add_mutually_exclusive_group()
     src.add_argument("--harp", metavar="FOLDER", help=f"Harp device that received the PPS ({HARP_PPS})")
     src.add_argument("--reference-pulses", metavar="TXT",
@@ -54,10 +59,9 @@ def load_reference(args) -> Reference | None:
     if args.reference_check and not args.reference_pulses:
         raise ValueError("--reference-check goes with --reference-pulses")
     if args.harp:
-        from .harp import HarpDevice
         device = HarpDevice(args.harp)
         check = device.times(*HARP_CHECK) if args.check_line is not None else None
-        ref = Reference("harp", device.times(HARP_PPS), check, args.check_line)
+        ref = Reference("harp", device.times(HARP_PPS), check, args.check_line, harp_time=True)
     elif args.reference_pulses:
         if (args.reference_check is None) != (args.check_line is None):
             raise ValueError("--reference-check and --check-line go together")
@@ -80,16 +84,36 @@ def stream_maps(edges: dict[str, np.ndarray]) -> dict[str, ClockMap]:
     return {s: fit_clock_map(edges["nidq"], e, "nidq", s) for s, e in edges.items() if s != "nidq"}
 
 
-def write_pulses(out: Path, edges: dict[str, np.ndarray], ref: Reference, nidq=None) -> dict:
-    """Write event_times/ and the clock maps. ``nidq``: the NIDQ recording, for the check events."""
+def write_pulses(out: Path, edges: dict[str, np.ndarray], ref: Reference | None, nidq=None,
+                 clocks: dict[str, tuple] | None = None) -> dict | None:
+    """Write event_times/ and the clock maps. None if there is no reference clock.
+
+    nidq: the NIDQ recording, for the check events. clocks: stream -> (times on its own clock,
+    Harp seconds) of its Harp clock messages.
+    """
     # Every system is paired with one of the streams: the NIDQ if there is one
     hub = "nidq" if "nidq" in edges else next(iter(edges))
+    clock = (clocks or {}).get(hub)
+    seconds = number_pulses(edges[hub], *clock) if clock else None
+    if seconds is None:
+        clock = None
+    elif ref is None:
+        ref = Reference("harp", seconds[np.isfinite(seconds)], harp_time=True)
+        log.info("Reference clock: Harp time, from the Harp clock messages in %s", hub)
+    elif ref.harp_time:
+        ref = replace(ref, pulses=without_clock(ref.pulses))
+    if ref is None:
+        return None
     check = None
     if ref.check_line is not None:
         if nidq is None:
             raise ValueError("--check-line needs a NIDQ recording")
         check = np.sort(ref.check), nidq_line_edges(nidq, ref.check_line) / nidq.sampling_frequency
-    from_ref = fit_clock_map(ref.pulses, edges[hub], ref.name, hub, anchors=check, default_rule="first_edge")
+    # Which pulse is which: the Harp clock says so, or the check events
+    anchors = (clock[1], clock[0]) if clock and ref.harp_time else check
+    from_ref = fit_clock_map(ref.pulses, edges[hub], ref.name, hub, anchors=anchors, default_rule="first_edge")
+    if anchors is not check and from_ref.shift_rule != "anchor_events":
+        raise RuntimeError("the PPS of the Harp device do not match the Harp clock in the recording")
     maps = {s: fit_clock_map(edges[hub], e, hub, s) for s, e in edges.items() if s != hub}
 
     shared = from_ref.dst
@@ -129,15 +153,20 @@ def pulses(args) -> dict:
     import spikeinterface as si
     out = Path(args.output)
     ref = load_reference(args)
-    if ref is None:
-        raise ValueError("give the reference clock: --harp or --reference-pulses")
-    edges, nidq = {}, None
+    edges, clocks, nidq = {}, {}, None
     for f in sorted((out / "ecephys_sync").glob("*_pps_rising.npy")):
         stream = f.name.removesuffix("_pps_rising.npy")
         rec = si.read_zarr(zarr_path(out, stream))
         edges[stream] = np.load(f) / rec.sampling_frequency
+        saved = f.with_name(f"{stream}_harp_clock.npy")
+        if saved.is_file():
+            messages = np.load(saved)
+            clocks[stream] = messages[:, 0] / rec.sampling_frequency, messages[:, 1]
         if stream == "nidq":
             nidq = rec
     if not edges:
         raise FileNotFoundError(f"no *_pps_rising.npy in {out / 'ecephys_sync'}: run convert first")
-    return write_pulses(out, edges, ref, nidq)
+    summary = write_pulses(out, edges, ref, nidq, clocks)
+    if summary is None:
+        raise ValueError("no Harp clock in the recording: give the reference clock, --harp or --reference-pulses")
+    return summary

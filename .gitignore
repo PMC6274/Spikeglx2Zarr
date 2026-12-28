@@ -8,3 +8,5 @@ dist/
 # recordings and conversions
 *.bin
 *.zarr/
+test_data/
+!tests/data/*.bin

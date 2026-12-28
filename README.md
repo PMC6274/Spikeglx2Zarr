@@ -24,6 +24,8 @@ pip install -e .
 # SpikeGLX only
 spikeglx2zarr convert /data/mouse1_g0 /converted/mouse1/ecephys
 
+# Harp clock before or after the PPS: the same command, Harp time is found automatically
+
 # With a Harp device that recorded the same PPS
 spikeglx2zarr convert /data/mouse1_g0 /converted/mouse1/ecephys --harp /data/harp/device1 --check-line 2
 
@@ -54,6 +56,7 @@ ecephys/
     experiment1_NI-DAQ.zarr            NIDQ channels, if recorded
   ecephys_sync/
     <stream>_pps_rising.npy            PPS edges, as sample numbers
+    <stream>_harp_clock.npy            Harp clock messages (sample number, Harp second), if any
     clockmap_<a>_to_<b>.json           the PPS paired between two clocks
     convert_summary.json
     event_times/                       with a reference clock: input of the timestamp alignment
@@ -68,7 +71,8 @@ ecephys/
 
 All pulse files start at the same pulse, the first one that every system recorded. PPS pulses all look the same, so this has to be known:
 
-- **With check events** (recommended): events that both the NIDQ and the reference recorded, for example a stimulus. `--check-line` is their NIDQ digital line. With `--harp`, their Harp times are the commands of output `DO0`. With `--reference-pulses`, give their times in `--reference-check`.
+- **With the Harp clock** (recommended): a White Rabbit can send the Harp clock (`AuxPortMode` `HarpClock`, 1000 baud) for about 10 s before the PPS, after it, or both. Each message holds the Harp second, so every pulse gets its exact Harp time. No option is needed. With messages at both ends, the pulses counted in between must agree with them; if not, there is a warning and the Harp clock is not used. `--harp` is then optional: with it, the PPS times that the device logged are used instead of whole seconds.
+- **With check events**: events that both the NIDQ and the reference recorded, for example a stimulus. `--check-line` is their NIDQ digital line. With `--harp`, their Harp times are the commands of output `DO0`. With `--reference-pulses`, give their times in `--reference-check`.
 - **Without check events**, the first pulses of both systems are taken as the same pulse. This is right only if the PPS started after both systems were recording.
 
 `--harp` reads the PPS from input `DI0`. For other wiring, use text files.
@@ -77,6 +81,7 @@ Without a NIDQ, the reference is paired with the imec PPS directly. Check events
 
 ## Limits
 
+- The Harp clock needs a sampling rate of at least 4 kHz and two messages in a row. A pulse right next to the switch between Harp clock and PPS may be left out.
 - PPS pulses must be at least 10 ms long (`STEP_S` in `edges.py`).
 - One gate and one trigger (`_g0_t0`) per run folder. OneBox streams are not converted.
 - If the raw integers have steps larger than 1, AIND's `correct_lsb` divides by the step and removes each channel's median. `verify` says so and takes it into account.

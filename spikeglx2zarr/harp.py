@@ -52,3 +52,10 @@ class HarpDevice:
             return t[(value.astype(np.int64) & mask) != 0]
         high = value != 0
         return t[high & ~np.concatenate(([False], high[:-1]))]
+
+
+def without_clock(pulses: np.ndarray, whole_s: float = 0.005) -> np.ndarray:
+    """PPS times without the edges of Harp clock messages. A PPS is at a whole Harp second and is the
+    only edge of that second; a message has at least four edges within 40 ms."""
+    alone = np.append(np.diff(pulses) > 0.5, True)
+    return pulses[alone & (np.abs(pulses - np.round(pulses)) <= whole_s)]
