@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spikeglx2zarr"
+version = "0.1.0"
+description = "Convert raw SpikeGLX recordings to compressed Zarr for the AIND ephys sorting pipeline, with PPS files for clock alignment"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = [
+    "numpy",
+    "pyyaml",
+    "spikeinterface>=0.105.5,<0.106",
+    "neo>=0.14.6",
+    "zarr<3",
+    "numcodecs",
+    "wavpack-numcodecs",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+spikeglx2zarr = "spikeglx2zarr.__main__:main"
+
+[tool.setuptools]
+packages = ["spikeglx2zarr"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
